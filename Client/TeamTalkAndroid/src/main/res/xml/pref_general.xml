@@ -21,6 +21,14 @@
 		android:entries="@array/gender_entries"
 		android:entryValues="@array/gender_values" />
 
+	<ListPreference
+		android:defaultValue="next"
+		android:key="tx_button_shortcut"
+		android:title="@string/pref_title_tx_button_shortcut"
+		android:dialogTitle="@string/pref_title_tx_button_shortcut"
+		android:entries="@array/tx_button_shortcut_entries"
+		android:entryValues="@array/tx_button_shortcut_values" />
+
 	<CheckBoxPreference
 		android:key="bearwareid_checkbox"
 		android:defaultValue="false"

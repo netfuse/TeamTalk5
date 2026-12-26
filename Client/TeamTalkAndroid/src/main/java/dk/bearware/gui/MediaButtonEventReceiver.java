@@ -37,25 +37,17 @@ public class MediaButtonEventReceiver extends BroadcastReceiver {
         if (Intent.ACTION_MEDIA_BUTTON.equals(intent.getAction())) {
             TeamTalkService.LocalBinder serviceBinder = (TeamTalkService.LocalBinder)peekService(context, new Intent(context, TeamTalkService.class));
             TeamTalkService ttService = (serviceBinder != null) ? serviceBinder.getService() : null;
-            KeyEvent keyEvent = (KeyEvent)intent.getExtras().get(Intent.EXTRA_KEY_EVENT);
+            KeyEvent keyEvent = intent.getExtras() != null
+                    ? (KeyEvent) intent.getExtras().get(Intent.EXTRA_KEY_EVENT)
+                    : null;
             if (ttService != null && keyEvent != null) {
                 int keyAction = keyEvent.getAction();
                 int keyCode = keyEvent.getKeyCode();
-                switch (keyCode) {
-                case KeyEvent.KEYCODE_MEDIA_PLAY:
-                case KeyEvent.KEYCODE_MEDIA_PAUSE:
-                case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
-                case KeyEvent.KEYCODE_HEADSETHOOK:
+                if (ttService.matchesTxButtonShortcut(keyCode)) {
                     if (keyAction == KeyEvent.ACTION_UP) {
-                        if (ttService.isVoiceActivationEnabled())
-                            ttService.enableVoiceActivation(false);
-                        else
-                            ttService.enableVoiceTransmission(!ttService.isVoiceTransmissionEnabled());
+                        ttService.toggleTxFromMediaButton();
                     }
                     abortBroadcast();
-                    break;
-                default:
-                    break;
                 }
             }
         }

@@ -31,6 +31,11 @@
 		android:title="@string/pref_title_bluetooth_headset_checkbox"
 		android:summary="@string/pref_summary_bluetooth_headset_checkbox" />
 
+	<Preference
+		android:key="microphone_configuration"
+		android:title="@string/pref_title_microphone_configuration"
+		android:summary="@string/pref_summary_microphone_configuration" />
+
 	<dk.bearware.gui.SeekBarPreference
 	    android:key="mediafilevolume_seekbar"
 	    android:defaultValue="50"

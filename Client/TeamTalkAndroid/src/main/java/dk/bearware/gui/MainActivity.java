@@ -610,7 +610,8 @@ extends AppCompatActivity
         }
         else {
             adjustSoundSystem();
-            if (prefs.get(Preferences.PREF_SOUNDSYSTEM_BLUETOOTH_HEADSET, false)) {
+            if (!getService().shouldBypassLegacyBluetoothSco()
+                    && prefs.get(Preferences.PREF_SOUNDSYSTEM_BLUETOOTH_HEADSET, false)) {
                 if (Permissions.BLUETOOTH.request(this))
                     getService().watchBluetoothHeadset();
             }
@@ -881,8 +882,10 @@ extends AppCompatActivity
         if (proximitySensor && (mConnection != null) && mConnection.isBound() && !getService().isInPhoneCall()) {
             if (event.values[0] == 0) {
                 proximityWakeLock.acquire();
-                audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
-                audioManager.setSpeakerphoneOn(false);
+                if (!getService().shouldBypassLegacyBluetoothSco()) {
+                    audioManager.setMode(AudioManager.MODE_IN_COMMUNICATION);
+                    audioManager.setSpeakerphoneOn(false);
+                }
                 getService().enableVoiceTransmission(true);
             } else {
                 proximityWakeLock.release();
@@ -1878,6 +1881,17 @@ private EditText newmsg;
     private void adjustSoundSystem() {
         if (audioManager.isBluetoothA2dpOn())
             return;
+        if (mConnection != null && mConnection.isBound() && getService().shouldBypassLegacyBluetoothSco()) {
+            if (microphoneSelected && CommunicationDeviceHelper.isSupported()) {
+                CommunicationDeviceHelper.clear(audioManager);
+                microphoneSelected = false;
+            }
+            getService().setMicrophoneSelected(false);
+            if (audioManager.getMode() != AudioManager.MODE_NORMAL) {
+                audioManager.setMode(AudioManager.MODE_NORMAL);
+            }
+            return;
+        }
         boolean voiceProcessing = prefs.get(Preferences.PREF_SOUNDSYSTEM_VOICEPROCESSING, false);
         audioManager.setMode(voiceProcessing ?
                 AudioManager.MODE_IN_COMMUNICATION : AudioManager.MODE_NORMAL);
@@ -2161,7 +2175,8 @@ private EditText newmsg;
 
         adjustSoundSystem();
 
-        if (prefs.get(Preferences.PREF_SOUNDSYSTEM_BLUETOOTH_HEADSET, false)
+        if (!service.shouldBypassLegacyBluetoothSco()
+                && prefs.get(Preferences.PREF_SOUNDSYSTEM_BLUETOOTH_HEADSET, false)
                 && Permissions.BLUETOOTH.request(this))
             service.watchBluetoothHeadset();
 
@@ -2258,7 +2273,8 @@ private EditText newmsg;
                     getService().enablePhoneCallReaction();
                 break;
             case BLUETOOTH:
-                if ((mConnection != null) && mConnection.isBound())
+                if ((mConnection != null) && mConnection.isBound()
+                        && !getService().shouldBypassLegacyBluetoothSco())
                     getService().watchBluetoothHeadset();
                 break;
             case CAMERA:

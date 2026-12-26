@@ -36,7 +36,8 @@ public class Preferences {
             PREF_GENERAL_BEARWARE_USERNAME = "bearware_username",
             PREF_GENERAL_BEARWARE_TOKEN = "bearware_token",
             PREF_GENERAL_GENDER = "gender_list",
-            PREF_GENERAL_GENDER_LEGACY = "gender_checkbox";
+            PREF_GENERAL_GENDER_LEGACY = "gender_checkbox",
+            PREF_GENERAL_TX_BUTTON_SHORTCUT = "tx_button_shortcut";
     public static final String
             PREF_SOUNDSYSTEM_MEDIAFILE_VOLUME = "mediafilevolume_seekbar",
             PREF_SOUNDSYSTEM_VOICEACTIVATION_LEVEL = "voice_activation_level",
@@ -46,7 +47,8 @@ public class Preferences {
             PREF_SOUNDSYSTEM_SPEAKERPHONE = "speakerphone_checkbox",
             PREF_SOUNDSYSTEM_BLUETOOTH_HEADSET = "bluetooth_headset_checkbox",
             PREF_SOUNDSYSTEM_VOICEPROCESSING = "voiceprocessing_checkbox",
-            PREF_SOUNDSYSTEM_MICROPHONE = "microphone_list";
+            PREF_SOUNDSYSTEM_MICROPHONE = "microphone_list",
+            PREF_SOUNDSYSTEM_MICROPHONE_CONFIG = "microphone_configuration";
     public static final String
             PREF_JOIN_ROOT_CHAN = "auto_join_root_checkbox",
             PREF_SUB_TEXTMESSAGE = "sub_txtmsg_checkbox",

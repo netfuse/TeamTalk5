@@ -14,4 +14,16 @@
         <item>neutral</item>
     </string-array>
 
+    <string-array name="tx_button_shortcut_entries">
+        <item>@string/tx_btn_next</item>
+        <item>@string/tx_btn_previous</item>
+        <item>@string/tx_btn_play_pause</item>
+    </string-array>
+
+    <string-array name="tx_button_shortcut_values" translatable="false">
+        <item>next</item>
+        <item>previous</item>
+        <item>play_pause</item>
+    </string-array>
+
 </resources>

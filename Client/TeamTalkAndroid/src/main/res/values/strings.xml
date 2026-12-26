@@ -575,4 +575,13 @@
     <string name="action_video_fit_screen">Fit screen</string>
     <string name="fullscreen_self_title">My camera</string>
     <string name="video_stream_ended">Video stream ended</string>
+
+    <string name="pref_title_tx_button_shortcut">TX button shortcut</string>
+    <string name="tx_btn_next">Next</string>
+    <string name="tx_btn_previous">Previous</string>
+    <string name="tx_btn_play_pause">Play/Pause</string>
+
+    <string name="pref_title_microphone_configuration">Microphone configuration</string>
+    <string name="pref_summary_microphone_configuration">Binaural LE Audio, audio source, Zoom Mic, stereo routing, pan and gain</string>
+    <string name="title_activity_microphone_config">Microphone Configuration</string>
 </resources>

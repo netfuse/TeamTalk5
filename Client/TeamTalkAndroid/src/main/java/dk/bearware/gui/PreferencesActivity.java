@@ -60,6 +60,7 @@ import dk.bearware.StreamType;
 import dk.bearware.TeamTalkBase;
 import dk.bearware.User;
 import dk.bearware.backend.CommunicationDeviceHelper;
+import dk.bearware.backend.MicConfig;
 import dk.bearware.backend.TeamTalkConnection;
 import dk.bearware.backend.TeamTalkConnectionListener;
 import dk.bearware.backend.TeamTalkConstants;
@@ -357,6 +358,16 @@ public class PreferencesActivity extends PreferenceActivity implements TeamTalkC
             bindPreferenceSummaryToValue(findPreference(Preferences.PREF_GENERAL_NICKNAME));
             bindPreferenceSummaryToValue(findPreference(Preferences.PREF_GENERAL_STATUSMSG));
             bindPreferenceSummaryToValue(findPreference(Preferences.PREF_GENERAL_GENDER));
+            Preference txShortcutPref = findPreference(Preferences.PREF_GENERAL_TX_BUTTON_SHORTCUT);
+            if (txShortcutPref != null) {
+                txShortcutPref.setOnPreferenceChangeListener(sBindPreferenceSummaryToValueListener);
+                String currentTx = PreferenceManager.getDefaultSharedPreferences(
+                        txShortcutPref.getContext()).getString(Preferences.PREF_GENERAL_TX_BUTTON_SHORTCUT, "next");
+                if (TextUtils.isEmpty(currentTx)) {
+                    currentTx = "next";
+                }
+                sBindPreferenceSummaryToValueListener.onPreferenceChange(txShortcutPref, currentTx);
+            }
 
             Preference bearwareLogin = findPreference(Preferences.PREF_GENERAL_BEARWARE_CHECKED);
             bearwareLogin.setOnPreferenceChangeListener((preference, o) -> {
@@ -441,6 +452,43 @@ public class PreferencesActivity extends PreferenceActivity implements TeamTalkC
             super.onCreate(savedInstanceState);
             addPreferencesFromResource(R.xml.pref_soundsystem);
             setupMicrophonePreference();
+            setupMicrophoneConfigPreference();
+        }
+
+        @Override
+        public void onResume() {
+            super.onResume();
+            updateMicrophoneConfigSummary();
+        }
+
+        private void setupMicrophoneConfigPreference() {
+            Preference cfgPref = findPreference(Preferences.PREF_SOUNDSYSTEM_MICROPHONE_CONFIG);
+            if (cfgPref == null) return;
+            cfgPref.setOnPreferenceClickListener(preference -> {
+                startActivity(new Intent(getActivity(), MicrophoneConfigActivity.class));
+                return true;
+            });
+            updateMicrophoneConfigSummary();
+        }
+
+        private void updateMicrophoneConfigSummary() {
+            Preference cfgPref = findPreference(Preferences.PREF_SOUNDSYSTEM_MICROPHONE_CONFIG);
+            if (cfgPref == null || getActivity() == null) return;
+            MicConfig cfg = new MicConfig(getActivity());
+            if (!cfg.isCustomEngineEnabled()) {
+                cfgPref.setSummary("Legacy TeamTalk engine (OpenSL ES / BT SCO)");
+                return;
+            }
+            String mode = cfg.getMicMode();
+            String modeLabel = MicConfig.MIC_BUDS.equals(mode) ? "Earbuds"
+                    : (MicConfig.MIC_PHONE.equals(mode) ? "Phone" : "Auto");
+            String summary = "Custom Engine • " + modeLabel
+                    + " • " + MicConfig.sourceShortName(cfg.getAudioSource())
+                    + " • " + cfg.getStereoPreset();
+            if (cfg.isZoomMicEnabled()) {
+                summary += " • Zoom L" + cfg.getZoomLevel();
+            }
+            cfgPref.setSummary(summary);
         }
 
         private void setupMicrophonePreference() {

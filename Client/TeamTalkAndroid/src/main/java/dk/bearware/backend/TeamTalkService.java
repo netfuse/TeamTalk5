@@ -166,11 +166,19 @@ public class TeamTalkService extends Service
     private static final String UI_CHANNEL_ID = "TeamtalkConnection";
     /** Delay before re-connecting Bluetooth SCO after a phone call ends (system needs time to release SCO). */
     private static final long BLUETOOTH_SCO_RECONNECT_DELAY_MS = 500;
+    private static final long MEDIA_SESSION_ACTIONS =
+            PlaybackStateCompat.ACTION_PLAY_PAUSE
+            | PlaybackStateCompat.ACTION_PLAY
+            | PlaybackStateCompat.ACTION_PAUSE
+            | PlaybackStateCompat.ACTION_SKIP_TO_NEXT
+            | PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS;
 
     // Binder given to clients
     private final IBinder mBinder = new LocalBinder();
 
     private BluetoothHeadsetHelper bluetoothHeadsetHelper;
+    private BleAudioStatusHelper bleAudioStatusHelper;
+    private CustomMicCapture customMicCapture;
     private boolean microphoneSelected;
     private TelephonyManager telephonyManager;
     OnVoiceTransmissionToggleListener onVoiceTransmissionToggleListener;
@@ -213,6 +221,8 @@ public class TeamTalkService extends Service
 
     public void resetState() {
         stopVideoCapture();
+        if (customMicCapture != null)
+            customMicCapture.stop();
         reconnectHandler.removeCallbacks(reconnectTimer);
         disablePhoneCallReaction();
 
@@ -246,35 +256,121 @@ public class TeamTalkService extends Service
         return users;
     }
 
+    public String getTxButtonShortcut() {
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(getApplicationContext());
+        String val = prefs.getString(Preferences.PREF_GENERAL_TX_BUTTON_SHORTCUT, "next");
+        return TextUtils.isEmpty(val) ? "next" : val;
+    }
+
+    public boolean matchesTxButtonShortcut(int keyCode) {
+        String shortcut = getTxButtonShortcut();
+        if ("previous".equals(shortcut)) {
+            return keyCode == KeyEvent.KEYCODE_MEDIA_PREVIOUS;
+        } else if ("play_pause".equals(shortcut)) {
+            return keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+                    || keyCode == KeyEvent.KEYCODE_MEDIA_PAUSE
+                    || keyCode == KeyEvent.KEYCODE_MEDIA_PLAY
+                    || keyCode == KeyEvent.KEYCODE_HEADSETHOOK;
+        } else {
+            return keyCode == KeyEvent.KEYCODE_MEDIA_NEXT;
+        }
+    }
+
+    public void toggleTxFromMediaButton() {
+        if (isVoiceActivationEnabled())
+            enableVoiceActivation(false);
+        else
+            enableVoiceTransmission(!isVoiceTransmissionEnabled());
+    }
+
+    public boolean shouldUseCustomMicEngine() {
+        return new MicConfig(this).isCustomEngineEnabled();
+    }
+
+    public boolean shouldBypassLegacyBluetoothSco() {
+        if (!shouldUseCustomMicEngine()) {
+            return false;
+        }
+        MicConfig cfg = new MicConfig(this);
+        if (MicConfig.MIC_PHONE.equals(cfg.getMicMode())) {
+            return true;
+        }
+        BleAudioStatusHelper.DeviceStatus st =
+                bleAudioStatusHelper != null ? bleAudioStatusHelper.query() : null;
+        return st != null && st.bleInputDevice != null;
+    }
+
+    public BleAudioStatusHelper getBleAudioStatusHelper() {
+        return bleAudioStatusHelper;
+    }
+
+    public CustomMicCapture getCustomMicCapture() {
+        return customMicCapture;
+    }
+
+    public void applyMicrophoneConfigurationChanged() {
+        SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(getApplicationContext());
+        if (shouldBypassLegacyBluetoothSco() || !prefs.getBoolean(Preferences.PREF_SOUNDSYSTEM_BLUETOOTH_HEADSET, false)) {
+            unwatchBluetoothHeadset();
+        } else {
+            watchBluetoothHeadset();
+        }
+        reinitSoundInputDevice();
+    }
+
+    private void onCustomVoxStateChanged() {
+        final boolean active = customMicCapture != null && customMicCapture.isVoxActive();
+        reconnectHandler.post(() -> adjustMuteOnTx(active));
+    }
+
     private final MediaSessionCompat.Callback mMediaSessionCallback = new MediaSessionCompat.Callback() {
 
         @Override
         public boolean onMediaButtonEvent(Intent mediaButtonEvent) {
-            super.onMediaButtonEvent(mediaButtonEvent);
-            final String intentAction = mediaButtonEvent.getAction();
+            final String intentAction = mediaButtonEvent != null ? mediaButtonEvent.getAction() : null;
             if (Intent.ACTION_MEDIA_BUTTON.equals(intentAction)) {
                 final KeyEvent event = mediaButtonEvent.getParcelableExtra(Intent.EXTRA_KEY_EVENT);
                 if (event == null) {
-                    return false;
+                    return super.onMediaButtonEvent(mediaButtonEvent);
                 }
                 final int keycode = event.getKeyCode();
                 final int action = event.getAction();
-                if (event.getRepeatCount() == 0 && action == KeyEvent.ACTION_DOWN) {
-                    switch (keycode) {
-                        case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
-                        case KeyEvent.KEYCODE_MEDIA_PAUSE:
-                        case KeyEvent.KEYCODE_MEDIA_PLAY:
-                        case KeyEvent.KEYCODE_HEADSETHOOK:
-                            if (isVoiceActivationEnabled())
-                                enableVoiceActivation(false);
-                            else
-                                enableVoiceTransmission(!isVoiceTransmissionEnabled());
-                            break;
+                if (matchesTxButtonShortcut(keycode)) {
+                    if (event.getRepeatCount() == 0 && action == KeyEvent.ACTION_DOWN) {
+                        toggleTxFromMediaButton();
                     }
                     return true;
                 }
             }
-            return false;
+            return super.onMediaButtonEvent(mediaButtonEvent);
+        }
+
+        @Override
+        public void onSkipToNext() {
+            if (matchesTxButtonShortcut(KeyEvent.KEYCODE_MEDIA_NEXT)) {
+                toggleTxFromMediaButton();
+            }
+        }
+
+        @Override
+        public void onSkipToPrevious() {
+            if (matchesTxButtonShortcut(KeyEvent.KEYCODE_MEDIA_PREVIOUS)) {
+                toggleTxFromMediaButton();
+            }
+        }
+
+        @Override
+        public void onPlay() {
+            if (matchesTxButtonShortcut(KeyEvent.KEYCODE_MEDIA_PLAY)) {
+                toggleTxFromMediaButton();
+            }
+        }
+
+        @Override
+        public void onPause() {
+            if (matchesTxButtonShortcut(KeyEvent.KEYCODE_MEDIA_PAUSE)) {
+                toggleTxFromMediaButton();
+            }
         }
     };
 
@@ -338,6 +434,8 @@ public class TeamTalkService extends Service
         createEventTimer();
 
         bluetoothHeadsetHelper = new BluetoothHeadsetHelper(this);
+        bleAudioStatusHelper = new BleAudioStatusHelper(this);
+        customMicCapture = new CustomMicCapture(this, bleAudioStatusHelper);
         reconnectBluetoothScoAfterCall = this::reconnectBluetoothScoAfterCallRun;
 
         ComponentName receiver = new ComponentName(getPackageName(), MediaButtonEventReceiver.class.getName());
@@ -347,7 +445,7 @@ public class TeamTalkService extends Service
                 MediaSessionCompat.FLAG_HANDLES_TRANSPORT_CONTROLS);
         mediaSession.setPlaybackState(new PlaybackStateCompat.Builder()
                 .setState(PlaybackStateCompat.STATE_PAUSED, 0, 0)
-                .setActions(PlaybackStateCompat.ACTION_PLAY_PAUSE)
+                .setActions(MEDIA_SESSION_ACTIONS)
                 .build());
         mediaSession.setCallback(mMediaSessionCallback);
 
@@ -371,11 +469,11 @@ public class TeamTalkService extends Service
         if (mediaSession.getController().getPlaybackState().getState() == PlaybackStateCompat.STATE_PLAYING) {
             mediaSession.setPlaybackState(new PlaybackStateCompat.Builder()
                     .setState(PlaybackStateCompat.STATE_PAUSED, 0, 0.0f)
-                    .setActions(PlaybackStateCompat.ACTION_PLAY_PAUSE).build());
+                    .setActions(MEDIA_SESSION_ACTIONS).build());
         } else {
             mediaSession.setPlaybackState(new PlaybackStateCompat.Builder()
                     .setState(PlaybackStateCompat.STATE_PLAYING, 0, 1.0f)
-                    .setActions(PlaybackStateCompat.ACTION_PLAY_PAUSE).build());
+                    .setActions(MEDIA_SESSION_ACTIONS).build());
         }
         return START_STICKY;
     }
@@ -391,6 +489,10 @@ public class TeamTalkService extends Service
 
         mEventHandler.unregisterListener(this);
         stopVideoCapture();
+        if (customMicCapture != null)
+            customMicCapture.stop();
+        if (bleAudioStatusHelper != null)
+            bleAudioStatusHelper.close();
         disablePhoneCallReaction();
         unwatchBluetoothHeadset();
 
@@ -740,6 +842,10 @@ public class TeamTalkService extends Service
     }
 
     public void watchBluetoothHeadset() {
+        if (shouldBypassLegacyBluetoothSco()) {
+            unwatchBluetoothHeadset();
+            return;
+        }
         if (bluetoothHeadsetHelper.start()) {
             if (bluetoothHeadsetHelper.isHeadsetConnected())
                 bluetoothHeadsetHelper.scoAudioConnect();
@@ -759,6 +865,8 @@ public class TeamTalkService extends Service
      * so that the headset microphone works again when the user returns to TeamTalk. */
     private void scheduleReconnectBluetoothScoAfterCall() {
         reconnectHandler.removeCallbacks(reconnectBluetoothScoAfterCall);
+        if (shouldBypassLegacyBluetoothSco())
+            return;
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(getApplicationContext());
         if (!prefs.getBoolean(Preferences.PREF_SOUNDSYSTEM_BLUETOOTH_HEADSET, false))
             return;
@@ -768,6 +876,8 @@ public class TeamTalkService extends Service
     }
 
     private void reconnectBluetoothScoAfterCallRun() {
+        if (shouldBypassLegacyBluetoothSco())
+            return;
         if (bluetoothHeadsetHelper == null || !bluetoothHeadsetHelper.isStarted())
             return;
         if (bluetoothHeadsetHelper.isHeadsetConnected() && !bluetoothHeadsetHelper.isOnHeadsetSco())
@@ -807,12 +917,27 @@ public class TeamTalkService extends Service
         reinitSoundInputDevice();
     }
 
-    /** Re-initialize sound input with the preferred device (e.g. after SCO connect/disconnect). */
+    /** Re-initialize sound input with the preferred device (e.g. after SCO connect/disconnect or mic config change). */
     private void reinitSoundInputDevice() {
         if (ttclient == null) return;
-        boolean tx = (ttclient.getFlags() & ClientFlag.CLIENT_TX_VOICE) != 0;
-        boolean vox = (ttclient.getFlags() & (ClientFlag.CLIENT_SNDINPUT_VOICEACTIVATED | ClientFlag.CLIENT_SNDINPUT_VOICEACTIVE)) != 0;
+        boolean tx = isVoiceTransmissionEnabled();
+        boolean vox = isVoiceActivationEnabled();
         if (!tx && !vox) return;
+        if (shouldUseCustomMicEngine()) {
+            if (customMicCapture != null) {
+                customMicCapture.stop();
+            }
+            ttclient.enableVoiceTransmission(false);
+            ttclient.enableVoiceActivation(false);
+            ttclient.closeSoundInputDevice();
+            if (customMicCapture != null) {
+                customMicCapture.start(ttclient, tx, vox, this::onCustomVoxStateChanged);
+            }
+            return;
+        }
+        if (customMicCapture != null && customMicCapture.isRunning()) {
+            customMicCapture.stop();
+        }
         ttclient.closeSoundInputDevice();
         int indevid = getPreferredSoundInputDeviceId();
         if (!ttclient.initSoundInputDevice(indevid)) return;
@@ -862,18 +987,21 @@ public class TeamTalkService extends Service
     }
 
     public boolean isVoiceTransmissionEnabled() {
-        return (ttclient.getFlags() & ClientFlag.CLIENT_TX_VOICE) != 0;
+        boolean customTx = customMicCapture != null && customMicCapture.isRunning() && customMicCapture.isTxEnabled();
+        return customTx || (ttclient != null && (ttclient.getFlags() & ClientFlag.CLIENT_TX_VOICE) != 0);
     }
 
     public boolean isVoiceTransmitting() {
+        boolean customTx = customMicCapture != null && customMicCapture.isTransmitting();
         final int voiceActivationMask = ClientFlag.CLIENT_SNDINPUT_VOICEACTIVATED | ClientFlag.CLIENT_SNDINPUT_VOICEACTIVE;
-        int flags = ttclient.getFlags();
-        return ((flags & ClientFlag.CLIENT_TX_VOICE) != 0) ||
+        int flags = ttclient != null ? ttclient.getFlags() : 0;
+        return customTx || ((flags & ClientFlag.CLIENT_TX_VOICE) != 0) ||
             ((flags & voiceActivationMask) == voiceActivationMask);
     }
 
     public boolean isVoiceActivationEnabled() {
-        return (ttclient.getFlags() & (ClientFlag.CLIENT_SNDINPUT_VOICEACTIVATED | ClientFlag.CLIENT_SNDINPUT_VOICEACTIVE)) != 0;
+        boolean customVox = customMicCapture != null && customMicCapture.isRunning() && customMicCapture.isVoxEnabled();
+        return customVox || (ttclient != null && (ttclient.getFlags() & (ClientFlag.CLIENT_SNDINPUT_VOICEACTIVATED | ClientFlag.CLIENT_SNDINPUT_VOICEACTIVE)) != 0);
     }
 
     public void setMute(boolean state) {
@@ -890,13 +1018,35 @@ public class TeamTalkService extends Service
         if (enable) {
             txSuspended = false;
             voxSuspended = false;
-            int indevid = getPreferredSoundInputDeviceId();
-            if (((ttclient.getFlags() & ClientFlag.CLIENT_SNDINPUT_READY) != 0) || ttclient.initSoundInputDevice(indevid))
-                ttclient.enableVoiceTransmission(true);
+            if (shouldUseCustomMicEngine()) {
+                if (ttclient != null) {
+                    ttclient.enableVoiceTransmission(false);
+                    ttclient.enableVoiceActivation(false);
+                    ttclient.closeSoundInputDevice();
+                }
+                boolean keepVox = customMicCapture != null && customMicCapture.isRunning() && customMicCapture.isVoxEnabled();
+                if (customMicCapture != null) {
+                    customMicCapture.start(ttclient, true, keepVox, this::onCustomVoxStateChanged);
+                }
+            } else {
+                if (customMicCapture != null && customMicCapture.isRunning()) {
+                    customMicCapture.stop();
+                }
+                int indevid = getPreferredSoundInputDeviceId();
+                if (((ttclient.getFlags() & ClientFlag.CLIENT_SNDINPUT_READY) != 0) || ttclient.initSoundInputDevice(indevid))
+                    ttclient.enableVoiceTransmission(true);
+            }
         }
         else {
-            ttclient.enableVoiceTransmission(false);
-            ttclient.closeSoundInputDevice();
+            if (customMicCapture != null && customMicCapture.isRunning()) {
+                boolean keepVox = customMicCapture.isVoxEnabled();
+                customMicCapture.updateModes(false, keepVox);
+            }
+            if (ttclient != null) {
+                ttclient.enableVoiceTransmission(false);
+                if (!isVoiceActivationEnabled())
+                    ttclient.closeSoundInputDevice();
+            }
         }
         adjustMuteOnTx(enable);
     }
@@ -905,13 +1055,35 @@ public class TeamTalkService extends Service
         if (enable) {
             txSuspended = false;
             voxSuspended = false;
-            int indevid = getPreferredSoundInputDeviceId();
-            if (((ttclient.getFlags() & ClientFlag.CLIENT_SNDINPUT_READY) != 0) || ttclient.initSoundInputDevice(indevid))
-                ttclient.enableVoiceActivation(true);
+            if (shouldUseCustomMicEngine()) {
+                if (ttclient != null) {
+                    ttclient.enableVoiceTransmission(false);
+                    ttclient.enableVoiceActivation(false);
+                    ttclient.closeSoundInputDevice();
+                }
+                boolean keepTx = customMicCapture != null && customMicCapture.isRunning() && customMicCapture.isTxEnabled();
+                if (customMicCapture != null) {
+                    customMicCapture.start(ttclient, keepTx, true, this::onCustomVoxStateChanged);
+                }
+            } else {
+                if (customMicCapture != null && customMicCapture.isRunning()) {
+                    customMicCapture.stop();
+                }
+                int indevid = getPreferredSoundInputDeviceId();
+                if (((ttclient.getFlags() & ClientFlag.CLIENT_SNDINPUT_READY) != 0) || ttclient.initSoundInputDevice(indevid))
+                    ttclient.enableVoiceActivation(true);
+            }
         }
         else {
-            ttclient.enableVoiceActivation(false);
-            ttclient.closeSoundInputDevice();
+            if (customMicCapture != null && customMicCapture.isRunning()) {
+                boolean keepTx = customMicCapture.isTxEnabled();
+                customMicCapture.updateModes(keepTx, false);
+            }
+            if (ttclient != null) {
+                ttclient.enableVoiceActivation(false);
+                if (!isVoiceTransmissionEnabled())
+                    ttclient.closeSoundInputDevice();
+            }
         }
         adjustMuteOnTx(enable);
     }
@@ -1524,6 +1696,8 @@ public class TeamTalkService extends Service
 
     @Override
     public void onHeadsetConnected() {
+        if (shouldBypassLegacyBluetoothSco())
+            return;
         bluetoothHeadsetHelper.scoAudioConnect();
     }
 

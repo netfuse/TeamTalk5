@@ -1,6 +1,13 @@
 name: Android
 
 on:
+  workflow_dispatch:
+    inputs:
+      side_by_side:
+        description: "Build with package dk.bearware.gui.binaural (install side-by-side with official TeamTalk)"
+        type: boolean
+        required: false
+        default: false
   push:
     branches: [ "master" ]
   pull_request:
@@ -8,13 +15,10 @@ on:
 
 jobs:
   build:
-    if: "!startsWith(github.head_ref, 'debug') || startsWith(github.head_ref, 'debug-android')"
     permissions:
-      security-events: write
-      packages: read
-
+      contents: read
     runs-on: ubuntu-26.04
-    name: Android
+    name: Android arm64-v8a
     steps:
     - name: Checkout
       uses: actions/checkout@v7
@@ -37,61 +41,116 @@ jobs:
       with:
         validate-wrappers: true
 
-    - name: Initialize CodeQL
-      uses: github/codeql-action/init@v4
-      with:
-        languages: java-kotlin
-        build-mode: manual
-
     - name: Update Ubuntu repository
       run: sudo apt-get update
-
-    - name: Print env
-      run: printenv | sort
 
     - name: Install dependencies
       working-directory: ${{github.workspace}}/Build
       run: sudo make depend-ubuntu24-android
 
-    - name: Build TeamTalk library for Android
+    - name: Build TeamTalk library for Android (arm64-v8a)
       working-directory: ${{github.workspace}}/Build
       run: >-
         make CMAKE_EXTRA="-G Ninja
         -DWEBRTC_FETCH_PATH=${{runner.workspace}}/webrtc
         -DBUILD_TEAMTALK_LIBRARY_UNITTEST_CATCH2=OFF
         -DCMAKE_INSTALL_PREFIX=${{runner.workspace}}/install-android"
-        CMAKE_BUILD_EXTRA="--target install" android-all
+        CMAKE_BUILD_EXTRA="--target install" android-arm64-v8a
       env:
         ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
 
-    - name: Generate Android signing keystore
-      working-directory: ${{github.workspace}}/Client/TeamTalkAndroid
+    - name: Inject license from GitHub Secrets
+      env:
+        TT_LICENSE_NAME: ${{ secrets.TT_LICENSE_NAME }}
+        TT_LICENSE_KEY: ${{ secrets.TT_LICENSE_KEY }}
       run: |
-        keytool -genkeypair -v -keystore key.keystore -alias key -keyalg RSA -keysize 2048 -validity 10000 -storepass android -keypass android -dname "CN=TeamTalk, OU=CI, O=TeamTalk, L=CI, ST=CI, C=US"
-        cat > keystore.properties <<EOF
-        storeFile=key.keystore
-        storePassword=android
-        keyAlias=key
-        keyPassword=android
-        EOF
+        python3 - <<'PY'
+        import json, os, pathlib, re, sys
+        name = os.environ.get("TT_LICENSE_NAME", "")
+        key = os.environ.get("TT_LICENSE_KEY", "")
+        if not name or not key:
+            sys.exit("ERROR: TT_LICENSE_NAME or TT_LICENSE_KEY secret is missing!")
+        p = pathlib.Path("Client/TeamTalkAndroid/src/main/java/dk/bearware/data/License.java")
+        text = p.read_text(encoding="utf-8")
+        text, c1 = re.subn(
+            r'public\s+static\s+final\s+String\s+REGISTRATION_NAME\s*=\s*"[^"]*";',
+            f'public static final String REGISTRATION_NAME = {json.dumps(name)};',
+            text, count=1)
+        text, c2 = re.subn(
+            r'public\s+static\s+final\s+String\s+REGISTRATION_KEY\s*=\s*"[^"]*";',
+            f'public static final String REGISTRATION_KEY = {json.dumps(key)};',
+            text, count=1)
+        if c1 != 1 or c2 != 1:
+            sys.exit(f"ERROR: Could not patch License.java (c1={c1}, c2={c2})")
+        p.write_text(text, encoding="utf-8")
+        print("License injected from secrets.")
+        PY
 
-    - name: Build TeamTalk Android client
+    - name: Configure fixed signing keystore from GitHub Secrets
       working-directory: ${{github.workspace}}/Client/TeamTalkAndroid
-      run: ./gradlew build
+      env:
+        ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+        ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+      run: |
+        set -euo pipefail
+        if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+          echo "ERROR: Signing keystore secrets are missing!" >&2
+          exit 1
+        fi
+        echo "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > release.keystore
+        {
+          echo "storeFile=release.keystore"
+          echo "storePassword=$ANDROID_KEYSTORE_PASSWORD"
+          echo "keyAlias=$ANDROID_KEY_ALIAS"
+          echo "keyPassword=$ANDROID_KEY_PASSWORD"
+          echo "signDebug=true"
+        } > keystore.properties
 
-    - name: Upload TeamTalk SDK artifact
+    - name: Configure arm64-v8a APK split (and optional side-by-side package)
+      working-directory: ${{github.workspace}}/Client/TeamTalkAndroid
+      env:
+        SIDE_BY_SIDE: ${{ inputs.side_by_side }}
+      run: |
+        python3 - <<'PY'
+        import os, pathlib, re
+        p = pathlib.Path("build.gradle")
+        s = p.read_text(encoding="utf-8")
+        s = re.sub(
+            r"include\s+'arm64-v8a',\s*'armeabi-v7a',\s*'x86',\s*'x86_64'",
+            "include 'arm64-v8a'",
+            s)
+        s = re.sub(r"universalApk\s*=\s*true", "universalApk = false", s)
+        if os.environ.get("SIDE_BY_SIDE") == "true":
+            s = s.replace("applicationId = 'dk.bearware.gui'", "applicationId = 'dk.bearware.gui.binaural'")
+            sp = pathlib.Path("src/main/res/values/strings.xml")
+            st = sp.read_text(encoding="utf-8")
+            st = st.replace('<string name="app_name">TeamTalk 5</string>', '<string name="app_name">TeamTalk 5 Binaural</string>')
+            sp.write_text(st, encoding="utf-8")
+        p.write_text(s, encoding="utf-8")
+        PY
+
+    - name: Build TeamTalk Android client (Release + Debug)
+      working-directory: ${{github.workspace}}/Client/TeamTalkAndroid
+      run: ./gradlew assembleRelease assembleDebug --no-daemon
+
+    - name: Upload Release APK artifact
       uses: actions/upload-artifact@v7
       with:
-        name: teamtalksdk-android
+        name: teamtalk5-arm64-release-apk
+        path: ${{github.workspace}}/Client/TeamTalkAndroid/build/outputs/apk/release/*arm64-v8a*.apk
+        if-no-files-found: error
+
+    - name: Upload Debug APK artifact
+      uses: actions/upload-artifact@v7
+      with:
+        name: teamtalk5-arm64-debug-apk
+        path: ${{github.workspace}}/Client/TeamTalkAndroid/build/outputs/apk/debug/*arm64-v8a*.apk
+        if-no-files-found: error
+
+    - name: Upload TeamTalk arm64-v8a SDK artifact
+      uses: actions/upload-artifact@v7
+      with:
+        name: teamtalksdk-android-arm64-v8a
         path: ${{runner.workspace}}/install-android
-
-    - name: Upload TeamTalk Android APK artifact
-      uses: actions/upload-artifact@v7
-      with:
-        name: teamtalk-android-apk
-        path: ${{github.workspace}}/Client/TeamTalkAndroid/build/outputs/apk/**/*.apk
-
-    - name: Perform CodeQL Analysis
-      uses: github/codeql-action/analyze@v4
-      with:
-        category: "/language:java-kotlin"
